@@ -9,7 +9,7 @@ const HELP = `ob-plugin-notes-equipe-notes — notes partagées d'équipe (texte
 Sortie : une ligne JSON ({ok:true,...} ou {error:"..."}).
 
 Verbes :
-  projets                                        liste les projets (+ compteurs)
+  projets [--partagees|--locales]                liste les projets (+ compteurs; partagés d'abord)
   projet-add --nom "..." [--dossier /chemin]     crée un projet lié à un dossier
   projet-import                                  importe les projets open-bot du tableau de bord (sans doublon)
   projet-rename <id> [--nom ...] [--dossier ...] renomme / relie un projet
@@ -152,8 +152,11 @@ const info = await serverInfo()
 
 switch (verb) {
   case "projets": {
-    const data = await api<{ projects: unknown[] }>(info, "/api/projects?archived=1")
-    out({ ok: true, projets: data.projects })
+    const data = await api<{ projects: { shared?: number }[] }>(info, "/api/projects?archived=1")
+    let projets = data.projects
+    if (flags.partagees !== undefined) projets = projets.filter((p) => p.shared === 1)
+    if (flags.locales !== undefined) projets = projets.filter((p) => p.shared !== 1)
+    out({ ok: true, projets })
   }
   case "projet-import": {
     const data = await api<{ created: number; total: number }>(info, "/api/projects/import", {

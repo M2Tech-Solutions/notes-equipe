@@ -91,6 +91,31 @@ body {
 .view {
   min-width: 0;
 }
+/* Vertical rhythm between the top-level view blocks — without it, a wrapped
+   toolbar line and the next row stack at zero distance and can visually
+   collide at some zoom/font combinations. */
+.view > * + * {
+  margin-top: 10px;
+}
+/* Collapsible project groups (shared / local) */
+details.group {
+  margin-top: 14px;
+  min-width: 0;
+}
+details.group > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 6px 4px;
+  user-select: none;
+  list-style-position: outside;
+}
+details.group > summary:hover {
+  color: var(--text);
+}
+details.group > .grid {
+  margin-top: 10px;
+}
 .stack > * + * {
   margin-top: 10px;
 }

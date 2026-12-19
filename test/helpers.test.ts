@@ -57,7 +57,9 @@ test("project create/patch validate name and folder", () => {
   expect(parseProjectCreate({ name: "Site", folder: "/home/agent/workspace/site" })).toEqual({
     name: "Site",
     folder: "/home/agent/workspace/site",
+    shared: 0,
   })
+  expect(parseProjectCreate({ name: "Site", folder: "/x", shared: 1 }).shared).toBe(1)
   expect(codeOf(() => parseProjectPatch({}))).toBe("bad_input")
   expect(codeOf(() => parseProjectPatch({ name: "" }))).toBe("bad_input")
   expect(parseProjectPatch({ archived: 0 })).toEqual({ archived: 0 })

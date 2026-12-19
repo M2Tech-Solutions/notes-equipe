@@ -10,6 +10,7 @@ export type ProjectRow = {
   id: string
   name: string
   folder: string
+  shared: number
   archived: number
   created_at: number
   noteCount?: number
@@ -139,11 +140,11 @@ export function checkDue(v: unknown): string {
   }
   return s
 }
-export type ProjectCreate = { name: string; folder: string }
+export type ProjectCreate = { name: string; folder: string; shared?: number }
 export function parseProjectCreate(body: Record<string, unknown>): ProjectCreate {
   const name = text(body.name, 120)
   if (!name) throw new HttpError(400, "name is required", "bad_input")
-  return { name, folder: text(body.folder, 400) }
+  return { name, folder: text(body.folder, 400), shared: boolInt(body.shared ?? 0) }
 }
 export type ProjectPatch = { name?: string; folder?: string; archived?: number }
 export function parseProjectPatch(body: Record<string, unknown>): ProjectPatch {
@@ -322,7 +323,7 @@ export async function deleteTodo(db: Db, id: string): Promise<boolean> {
 
 export async function listProjects(db: Db, includeArchived = false): Promise<ProjectRow[]> {
   return db.all<ProjectRow>(
-    `SELECT p.id, p.name, p.folder, p.archived, p.created_at,
+    `SELECT p.id, p.name, p.folder, p.shared, p.archived, p.created_at,
        (SELECT COUNT(*) FROM notes n WHERE n.project_id = p.id) AS noteCount,
        (SELECT COUNT(*) FROM todos t WHERE t.project_id = p.id AND t.status <> 'done') AS openTodos
      FROM projects p ${includeArchived ? "" : "WHERE p.archived = 0"} ORDER BY p.created_at ASC`,
@@ -330,11 +331,19 @@ export async function listProjects(db: Db, includeArchived = false): Promise<Pro
 }
 
 export async function createProject(db: Db, input: ProjectCreate, now = Date.now()): Promise<ProjectRow> {
-  const row: ProjectRow = { id: crypto.randomUUID(), name: input.name, folder: input.folder, archived: 0, created_at: now }
-  await db.run("INSERT INTO projects (id, name, folder, archived, created_at) VALUES (?, ?, ?, ?, ?)", [
+  const row: ProjectRow = {
+    id: crypto.randomUUID(),
+    name: input.name,
+    folder: input.folder,
+    shared: input.shared ? 1 : 0,
+    archived: 0,
+    created_at: now,
+  }
+  await db.run("INSERT INTO projects (id, name, folder, shared, archived, created_at) VALUES (?, ?, ?, ?, ?, ?)", [
     row.id,
     row.name,
     row.folder,
+    row.shared,
     row.archived,
     row.created_at,
   ])
@@ -506,15 +515,25 @@ export const app = definePluginServer({
         const knownFolders = new Set(existing.map((p) => p.folder.replace(/\/+$/, "")))
         const knownNames = new Set(existing.map((p) => p.name.toLowerCase()))
         let created = 0
+        let flagged = 0
         for (const ext of external) {
           const folder = ext.folder.replace(/\/+$/, "")
-          if (knownFolders.has(folder) || knownNames.has(ext.name.toLowerCase())) continue
-          await createProject(ctx.db, { name: ext.name, folder: ext.folder })
+          const match = existing.find((p) => p.folder.replace(/\/+$/, "") === folder)
+          if (match) {
+            // Already imported: just refresh the shared flag for team projects.
+            if (ext.shared && !match.shared) {
+              await ctx.db.run("UPDATE projects SET shared = 1 WHERE id = ?", [match.id])
+              flagged++
+            }
+            continue
+          }
+          if (knownNames.has(ext.name.toLowerCase())) continue
+          await createProject(ctx.db, { name: ext.name, folder: ext.folder, shared: ext.shared ? 1 : 0 })
           knownFolders.add(folder)
           created++
         }
         ctx.hub.broadcast("data", { type: "changed", tables: ["projects"] })
-        return Response.json({ ok: true, created, total: external.length })
+        return Response.json({ ok: true, created, flagged, total: external.length })
       }),
 
     "GET /api/notes": async (ctx) =>

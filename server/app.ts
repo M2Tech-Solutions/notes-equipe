@@ -7,6 +7,7 @@ type ProjectRow = {
   id: string
   name: string
   folder: string
+  shared: number
   archived: number
   created_at: number
   noteCount?: number
@@ -60,6 +61,8 @@ const DICT = {
     importer: "Importer les projets open-bot",
     lienOpenbot: "Lier à un projet open-bot (remplit le nom et le dossier)",
     partage: "partagé",
+    partages: "Partagés",
+    locaux: "Locaux",
     importFait: "importé(s)",
     nomProjet: "Nom du projet",
     dossier: "Dossier open-bot (optionnel)",
@@ -122,6 +125,8 @@ const DICT = {
     importer: "Import open-bot projects",
     lienOpenbot: "Link an open-bot project (fills name and folder)",
     partage: "shared",
+    partages: "Shared",
+    locaux: "Local",
     importFait: "imported",
     nomProjet: "Project name",
     dossier: "open-bot folder (optional)",
@@ -191,6 +196,7 @@ type Attrs = Partial<{
   for: string
   checked: boolean
   disabled: boolean
+  open: boolean
   onclick: () => void
   ariaLabel: string
 }>
@@ -214,6 +220,9 @@ function el<K extends keyof HTMLElementTagNameMap>(
         break
       case "checked":
         (node as HTMLInputElement).checked = Boolean(v)
+        break
+      case "open":
+        (node as HTMLDetailsElement).open = Boolean(v)
         break
       case "disabled":
         (node as HTMLInputElement).disabled = Boolean(v)
@@ -541,6 +550,7 @@ function projectSelectEl(selected: string, withGeneral: boolean): HTMLElement {
 }
 
 function projectForm(existing: ProjectRow | null, external: ExternalProject[], onDone: () => void): HTMLElement {
+  let pickedShared = 0
   openEditor()
   const name = el("input", { class: "input", type: "text", value: existing?.name ?? "", placeholder: t("nomProjet"), ariaLabel: t("nomProjet") })
   const folder = el("input", {
@@ -576,13 +586,15 @@ function projectForm(existing: ProjectRow | null, external: ExternalProject[], o
       if (chosen) {
         name.value = chosen.name
         folder.value = chosen.folder
+        pickedShared = chosen.shared ? 1 : 0
       }
     })
     form.prepend(picker)
   }
   form.addEventListener("submit", (e) => {
     e.preventDefault()
-    const payload = { name: name.value.trim(), folder: folder.value.trim() }
+    const payload: { name: string; folder: string; shared?: number } = { name: name.value.trim(), folder: folder.value.trim() }
+    if (!existing && pickedShared) payload.shared = 1
     if (!payload.name) {
       err.textContent = t("nomProjet")
       return
@@ -736,12 +748,25 @@ async function viewProjets() {
       el("div", { class: "row wrap" }, newBtn, importBtn, lastImport),
       el("label", { class: "muted small" }, toggle, ` ${t("voirArchives")}`),
     )
-    const grid = el(
-      "div",
-      { class: "grid" },
-      ...(list.length ? list.map((p) => projectCard(p, () => void viewProjets())) : [el("p", { class: "muted" }, t("aucunProjet"))]),
+    // Shared team projects and local ones stay in two collapsible groups.
+    const group = (title: string, rows: ProjectRow[]): HTMLElement => {
+      const details = el("details", { class: "group", open: true })
+      details.append(
+        el("summary", {}, `${title} (${rows.length})`),
+        el("div", { class: "grid" }, ...rows.map((p) => projectCard(p, () => void viewProjets()))),
+      )
+      return details
+    }
+    const sharedList = list.filter((p) => p.shared)
+    const localList = list.filter((p) => !p.shared)
+    const groups: HTMLElement[] = []
+    if (sharedList.length) groups.push(group(t("partages"), sharedList))
+    if (localList.length) groups.push(group(t("locaux"), localList))
+    view.replaceChildren(
+      head,
+      formWrap,
+      ...(groups.length ? groups : [el("p", { class: "muted" }, t("aucunProjet"))]),
     )
-    view.replaceChildren(head, formWrap, grid)
   } catch (ex) {
     if (token === requestSeq) view.replaceChildren(errorBox((ex as Error).message))
   }

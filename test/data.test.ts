@@ -60,20 +60,23 @@ function makeDb(): Db {
 test("projects: create, list with counts, archive, guarded delete", async () => {
   const db = makeDb()
   const project = await createProject(db, { name: "Site web", folder: "/home/agent/workspace/site-web" }, 1000)
+  const sharedProject = await createProject(db, { name: "Projet démo A", folder: "/home/agent/workspace/shared/projet-demo-a", shared: 1 }, 1001)
   expect(project.id).toBeString()
-  expect((await listProjects(db)).filter((p) => p.archived === 0)).toHaveLength(1)
+  expect((await listProjects(db)).filter((p) => p.archived === 0)).toHaveLength(2)
+  expect((await listProjects(db, true)).find((p) => p.id === sharedProject.id)?.shared).toBe(1)
 
   const note = await createNote(db, { title: "Décision", body: "Garder X.", projectId: project.id, threadId: "" }, "Alex", 1001)
   const todo = await createTodo(db, { title: "Corriger le formulaire", projectId: project.id, assignee: "Alex", due: "2026-02-15", status: "todo" }, 1002)
   await createTodo(db, { title: "Terminée", projectId: project.id, assignee: "", due: "", status: "done" }, 1003)
 
   const listed = await listProjects(db)
+  expect(listed[0]!.name).toBe("Site web")
   expect(listed[0]!.noteCount).toBe(1)
   expect(listed[0]!.openTodos).toBe(1)
 
   expect(await updateProject(db, project.id, { archived: 1 })).toBe(true)
-  expect((await listProjects(db)).filter((p) => p.archived === 0)).toHaveLength(0)
-  expect(await listProjects(db, true)).toHaveLength(1)
+  expect((await listProjects(db)).filter((p) => p.archived === 0)).toHaveLength(1)
+  expect(await listProjects(db, true)).toHaveLength(2)
   await updateProject(db, project.id, { archived: 0 })
 
   const guarded = await deleteProjectGuarded(db, project.id, false)

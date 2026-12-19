@@ -2,7 +2,7 @@
   "$schema": "/home/agent/.config/opencode/skills/plugin/open-bot.plugin.schema.json",
   "id": "notes-equipe",
   "name": "Notes d'équipe",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Team workspace in one app: shared notes (general, per project, per thread) and per-project TODO lists with status, assignee and due date, linked to open-bot folders — dashboard tab, thread chat button, and agent CLIs.",
   "author": "M2Tech-Solutions",
   "repo": "M2Tech-Solutions/notes-equipe",
@@ -124,6 +124,12 @@
             },
             {
               "name": "created_at",
+              "type": "integer",
+              "notNull": true,
+              "default": 0
+            },
+            {
+              "name": "shared",
               "type": "integer",
               "notNull": true,
               "default": 0

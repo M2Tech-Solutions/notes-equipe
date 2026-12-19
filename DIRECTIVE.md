@@ -19,6 +19,7 @@ Decisions confirmed with the user:
 2. **Full tasks** — TODO items carry status (`todo` / `doing` / `done`), optional assignee and optional due date (YYYY-MM-DD).
 3. **Marketplace** — the plugin is built to be published publicly (clean source, bilingual UI, guided tour).
 4. **Storage** — all notes, projects and TODOs live in the plugin's declared `dashboard.database` (synced SQLite). Cross-desktop team sharing is provided by the open-bot control plane; an admin can additionally share this database through Team Packs with zero manifest changes.
+6. **Shared vs local (added mid-build)** — imported team projects carry a `shared` flag (refreshed on re-import by folder match); the Projects view groups them into two collapsible native `<details>` sections (« Partagés » / « Locaux »), and the CLI `projets` verb supports `--partagees` / `--locales` filters.
 5. **No manual path typing (added mid-build)** — the team's dashboard (open-bot) projects are listed and imported automatically: the project form offers a picker fed by `ob-project list`, one button/CLI verb imports them without duplicates (matched by folder/name), and folder paths are filled by selection, never typed.
 
 Out of scope (v1, explicit non-goals):
@@ -77,7 +78,7 @@ Data storage: declared `dashboard.database` tables only; ids are server-generate
 
 Navigation map (hash routing only, relative paths only — never root-absolute):
 
-- `#/projets` (default) — project cards grid + « Nouveau projet » inline form (with an open-bot project picker that fills name + folder) + « Importer les projets open-bot » button + archived toggle.
+- `#/projets` (default) — project cards in two collapsible groups (« Partagés » / « Locaux », native `<details>`/`<summary>`, open by default) + « Nouveau projet » inline form (with an open-bot project picker that fills name + folder + shared flag) + « Importer les projets open-bot » button + archived toggle.
 - `#/projet/<id>` — project detail: header (name, folder), notes section, TODO board (À faire / En cours / Fait columns), back link to `#/projets`.
 - `#/notes` — all notes with search, scope filters (Toutes / Générales / Du fil / par projet), pinned section, create/edit inline editor. When a thread context exists, a « Notes de ce fil » chip filter is offered.
 - `#/taches` — all TODOs with project filter and status groups; add form.
