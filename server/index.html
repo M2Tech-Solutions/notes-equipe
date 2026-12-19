@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Notes d'équipe</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand-row">
+        <h1 class="brand" data-ob-tour="brand">📝 Notes d'équipe</h1>
+        <button type="button" id="btn-help" class="btn ghost" data-ob-tour="btn-help" aria-label="Aide / Help">?</button>
+      </div>
+      <nav class="tabs" aria-label="Sections / Sections">
+        <button type="button" id="nav-projets" class="tab" data-ob-tour="nav-projets">Projets</button>
+        <button type="button" id="nav-notes" class="tab" data-ob-tour="nav-notes">Notes</button>
+        <button type="button" id="nav-taches" class="tab" data-ob-tour="nav-taches">Tâches</button>
+      </nav>
+    </header>
+    <main id="view" class="view"></main>
+    <footer class="foot">
+      <span id="conn" class="conn">…</span>
+      <span id="me" class="me"></span>
+    </footer>
+    <script type="module" src="./app.ts"></script>
+  </body>
+</html>

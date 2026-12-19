@@ -1,0 +1,281 @@
+{
+  "$schema": "/home/agent/.config/opencode/skills/plugin/open-bot.plugin.schema.json",
+  "id": "notes-equipe",
+  "name": "Notes d'équipe",
+  "version": "0.1.0",
+  "description": "Team workspace in one app: shared notes (general, per project, per thread) and per-project TODO lists with status, assignee and due date, linked to open-bot folders — dashboard tab, thread chat button, and agent CLIs.",
+  "author": "M2Tech-Solutions",
+  "repo": "M2Tech-Solutions/notes-equipe",
+  "category": "utilities",
+  "tags": [
+    "notes",
+    "todo",
+    "team",
+    "projects"
+  ],
+  "compatibility": {
+    "minApiVersion": "1.1.0"
+  },
+  "configs": [
+    {
+      "key": "author_name",
+      "label": "Author name shown on notes and tasks created from this desktop",
+      "type": "string",
+      "def": ""
+    }
+  ],
+  "skills": [
+    {
+      "name": "notes-equipe",
+      "description": "Load for the team shared workspace: reading or adding shared notes, per-project notes, thread notes, or team TODO tasks (ob-plugin-notes-equipe-notes / ob-plugin-notes-equipe-todos). Triggers: notes d'équipe, note de projet, note du fil, todo d'équipe, tâches du projet.",
+      "group": "Équipe",
+      "body": "# notes-equipe — team notes and TODOs\n\nShared team workspace stored in the plugin's synced database (every teammate sees the same data). Two CLIs, both print exactly one JSON line (`{ok:true,...}` or `{error}`) and support `--help`.\n\n## When to use\n\n- \"les notes du projet X\", \"ajoute une note au projet Y\", \"note pour ce fil\" → notes CLI.\n- \"les tâches du projet\", \"ajoute un todo\", \"la tâche est faite\" → todos CLI.\n- General (whole-team) notes use no project. Thread notes use `--fil <id>` (the current `ctx.thread.id`; `--thread` is accepted as an alias).\n\n## Notes CLI — ob-plugin-notes-equipe-notes\n\n    projets                          # projects with note/task counts\n    projet-add --nom \"Site web\" --dossier /home/agent/workspace/site-web\n    projet-rename <id> --nom ... --dossier ...\n    projet-archive <id> on|off       # hide from lists without deleting\n    projet-delete <id> [--force]     # refuses while it still has content unless --force\n    list [--projet <id>] [--fil <id>] [--general] [--q texte] [--epinglees]\n    add --titre \"...\" --contenu \"...\" [--projet <id>] [--fil <id>]\n    edit <id> [--titre ...] [--contenu ...] [--projet <id|\"\" pour retirer du projet]\n    pin <id> on|off\n    delete <id>\n\nList the team's dashboard projects without typing anything: run `projet-import`\n(imports open-bot projects, matching by folder/name, never duplicated), then `projets`.\nFind a project by its open-bot folder: run `projets` and match `dossier`.\nUnknown ids: run `projets` or `list` first. Content is free text (plain).\n\n## Todos CLI — ob-plugin-notes-equipe-todos\n\n    list [--projet <id>] [--statut todo|doing|done]\n    add --titre \"...\" [--projet <id>] [--responsable \"Alex\"] [--echeance 2026-01-31]\n    set <id> [--statut todo|doing|done] [--titre ...] [--responsable ...] [--echeance YYYY-MM-DD|none] [--projet <id>]\n    delete <id>\n\n## Rules\n\n- Read author name from plugin settings when relevant: `ob-plugin settings notes-equipe` (key `author_name`); never invent one silently.\n- `--fichier` reads a local file into the shared team database — only for files the user asked to import.\n- Never edit or delete a note/task you did not create without the user asking.\n- First run may take a few seconds (the page server wakes up). Retry a transient `server starting` error once after 3 s.\n"
+    }
+  ],
+  "files": [
+    {
+      "name": "server.ts",
+      "source": "server/server.ts",
+      "exec": true
+    },
+    {
+      "name": "index.html",
+      "source": "server/index.html",
+      "exec": false
+    },
+    {
+      "name": "app.ts",
+      "source": "server/app.ts",
+      "exec": false
+    },
+    {
+      "name": "styles.css",
+      "source": "server/styles.css",
+      "exec": false
+    },
+    {
+      "name": "tour.json",
+      "source": "tour.json",
+      "exec": false
+    },
+    {
+      "name": "notes",
+      "source": "tools/notes.ts",
+      "exec": true
+    },
+    {
+      "name": "todos",
+      "source": "tools/todos.ts",
+      "exec": true
+    }
+  ],
+  "dashboard": {
+    "pages": {
+      "entry": "server.ts",
+      "ui": "server/index.html"
+    },
+    "tabs": [
+      {
+        "id": "notes-equipe",
+        "title": "Notes d'équipe",
+        "icon": "forum",
+        "kind": "app"
+      }
+    ],
+    "actions": [
+      {
+        "id": "note-fil",
+        "label": "Note du fil",
+        "icon": "edit_note",
+        "tab": "notes-equipe",
+        "context": [
+          "thread"
+        ],
+        "width": 0.45,
+        "badge": true
+      }
+    ],
+    "database": {
+      "tables": [
+        {
+          "name": "projects",
+          "columns": [
+            {
+              "name": "id",
+              "type": "text",
+              "primaryKey": true
+            },
+            {
+              "name": "name",
+              "type": "text",
+              "notNull": true
+            },
+            {
+              "name": "folder",
+              "type": "text",
+              "notNull": true,
+              "default": ""
+            },
+            {
+              "name": "archived",
+              "type": "integer",
+              "notNull": true,
+              "default": 0
+            },
+            {
+              "name": "created_at",
+              "type": "integer",
+              "notNull": true,
+              "default": 0
+            }
+          ]
+        },
+        {
+          "name": "notes",
+          "columns": [
+            {
+              "name": "id",
+              "type": "text",
+              "primaryKey": true
+            },
+            {
+              "name": "project_id",
+              "type": "text",
+              "notNull": true,
+              "default": ""
+            },
+            {
+              "name": "thread_id",
+              "type": "text",
+              "notNull": true,
+              "default": ""
+            },
+            {
+              "name": "title",
+              "type": "text",
+              "notNull": true,
+              "default": ""
+            },
+            {
+              "name": "body",
+              "type": "text",
+              "notNull": true,
+              "default": ""
+            },
+            {
+              "name": "author",
+              "type": "text",
+              "notNull": true,
+              "default": ""
+            },
+            {
+              "name": "pinned",
+              "type": "integer",
+              "notNull": true,
+              "default": 0
+            },
+            {
+              "name": "created_at",
+              "type": "integer",
+              "notNull": true,
+              "default": 0
+            },
+            {
+              "name": "updated_at",
+              "type": "integer",
+              "notNull": true,
+              "default": 0
+            }
+          ],
+          "indexes": [
+            {
+              "name": "notes_project",
+              "columns": [
+                "project_id"
+              ]
+            },
+            {
+              "name": "notes_thread",
+              "columns": [
+                "thread_id"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "todos",
+          "columns": [
+            {
+              "name": "id",
+              "type": "text",
+              "primaryKey": true
+            },
+            {
+              "name": "project_id",
+              "type": "text",
+              "notNull": true,
+              "default": ""
+            },
+            {
+              "name": "title",
+              "type": "text",
+              "notNull": true
+            },
+            {
+              "name": "status",
+              "type": "text",
+              "notNull": true,
+              "default": "todo"
+            },
+            {
+              "name": "assignee",
+              "type": "text",
+              "notNull": true,
+              "default": ""
+            },
+            {
+              "name": "due",
+              "type": "text",
+              "notNull": true,
+              "default": ""
+            },
+            {
+              "name": "created_at",
+              "type": "integer",
+              "notNull": true,
+              "default": 0
+            },
+            {
+              "name": "updated_at",
+              "type": "integer",
+              "notNull": true,
+              "default": 0
+            }
+          ],
+          "indexes": [
+            {
+              "name": "todos_project",
+              "columns": [
+                "project_id"
+              ]
+            },
+            {
+              "name": "todos_status",
+              "columns": [
+                "status"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "tours": [
+      {
+        "id": "decouverte",
+        "title": "English · Français",
+        "source": "tour.json",
+        "trigger": "first-open"
+      }
+    ]
+  }
+}

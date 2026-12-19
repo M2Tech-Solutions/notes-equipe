@@ -1,0 +1,65 @@
+{
+  "id": "decouverte",
+  "version": 1,
+  "title": {
+    "en": "Team notes tour",
+    "fr": "Visite des notes d'équipe"
+  },
+  "steps": [
+    {
+      "id": "bienvenue",
+      "page": "app:notes-equipe",
+      "target": "brand",
+      "title": { "en": "Your team workspace", "fr": "L'espace de votre équipe" },
+      "description": {
+        "en": "Shared notes and task lists for the whole team — everything here is visible to every member.",
+        "fr": "Notes partagées et listes de tâches pour toute l'équipe — tout ce qui est ici est visible par tous les membres."
+      },
+      "highlight": "circle"
+    },
+    {
+      "id": "projets",
+      "page": "app:notes-equipe",
+      "target": "nav-projets",
+      "title": { "en": "Projects", "fr": "Projets" },
+      "description": {
+        "en": "Click Projects: one card per team project, optionally linked to its open-bot folder. Each project keeps its own notes and tasks.",
+        "fr": "Cliquez Projets : une carte par projet d'équipe, liée optionnellement à son dossier open-bot. Chaque projet garde ses notes et ses tâches."
+      },
+      "highlight": "circle"
+    },
+    {
+      "id": "notes",
+      "page": "app:notes-equipe",
+      "target": "nav-notes",
+      "title": { "en": "All notes", "fr": "Toutes les notes" },
+      "description": {
+        "en": "Click Notes: general team notes, notes attached to a project, and notes kept on a conversation thread — with search and pins.",
+        "fr": "Cliquez Notes : notes générales de l'équipe, notes liées à un projet et notes gardées sur un fil de conversation — avec recherche et épingles."
+      },
+      "highlight": "circle"
+    },
+    {
+      "id": "taches",
+      "page": "app:notes-equipe",
+      "target": "nav-taches",
+      "title": { "en": "Task board", "fr": "Tableau des tâches" },
+      "description": {
+        "en": "Click Tasks: the team TODO board — move a task from To do to Doing to Done, with an assignee and a due date.",
+        "fr": "Cliquez Tâches : le tableau TODO de l'équipe — faites passer une tâche de À faire à En cours puis Fait, avec responsable et échéance."
+      },
+      "highlight": "circle"
+    },
+    {
+      "id": "aide",
+      "page": "app:notes-equipe",
+      "target": "btn-help",
+      "title": { "en": "Replay anytime", "fr": "À revoir quand vous voulez" },
+      "description": {
+        "en": "Click ? whenever you want to replay this tour.",
+        "fr": "Cliquez ? pour revoir cette visite quand vous voulez."
+      },
+      "highlight": "circle"
+    }
+  ]
+}
