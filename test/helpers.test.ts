@@ -73,11 +73,11 @@ test("checkDue and escapeLike behave", () => {
   expect(escapeLike("100%_fait\\x")).toBe("100\\%\\_fait\\\\x")
 })
 
-test("author falls back when the setting is blank", () => {
+test("author keeps the raw value; the UI localizes the empty fallback", () => {
   expect(authorFromConfig({ author_name: "  Alex  " })).toBe("Alex")
-  expect(authorFromConfig({ author_name: "" })).toBe("membre")
-  expect(authorFromConfig({})).toBe("membre")
-  expect(authorFromConfig(undefined)).toBe("membre")
+  expect(authorFromConfig({ author_name: "" })).toBe("")
+  expect(authorFromConfig({})).toBe("")
+  expect(authorFromConfig(undefined)).toBe("")
 })
 
 test("open-bot project lines parse into sorted entries with shared first", async () => {

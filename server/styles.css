@@ -32,6 +32,9 @@
   --muted: var(--ob-muted);
   --border: var(--ob-border);
   --accent: var(--ob-primary);
+  /* Text on accent surfaces follows the dashboard's on-primary color when it
+     provides one; the fallback keeps today's white. */
+  --accent-text: var(--ob-on-primary, var(--ob-primary-text, #ffffff));
 }
 body {
   font-family: system-ui, sans-serif;

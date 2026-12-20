@@ -9,12 +9,12 @@ const HELP = `ob-plugin-notes-equipe-notes — notes partagées d'équipe (texte
 Sortie : une ligne JSON ({ok:true,...} ou {error:"..."}).
 
 Verbes :
-  projets [--partagees|--locales]                liste les projets (+ compteurs; partagés d'abord)
+  projets [--partagees|--locales]                liste les projets (+ compteurs; partagés d'abord; importe automatiquement les projets open-bot partagés)
   projet-add --nom "..." [--dossier /chemin]     crée un projet lié à un dossier
-  projet-import                                  importe les projets open-bot du tableau de bord (sans doublon)
+  projet-import                                  resynchronise les projets open-bot partagés maintenant (sans doublon; ne réimporte pas les projets supprimés)
   projet-rename <id> [--nom ...] [--dossier ...] renomme / relie un projet
   projet-archive <id> on|off                     archive (masque) un projet
-  projet-delete <id> [--force]                   supprime (refuse si contenu, sauf --force)
+  projet-delete <id> [--force]                   supprime (refuse si contenu, sauf --force; un projet supprimé n'est jamais réimporté)
   list [--projet <id>] [--fil <id>] [--general] [--q texte] [--epinglees] [--limite N]
   add --titre "..." [--contenu "..."] [--projet <id>] [--fil <id>]
       [--fichier fichier.md] ; contenu "-" = stdin
@@ -39,9 +39,10 @@ function fail(error: string, code = 1): never {
   out({ ok: false, error }, code)
 }
 
-function runCli(args: string[]): string {
+function runCli(args: string[], timeoutMs = 15_000): string {
   try {
-    const p = Bun.spawnSync(args, { stdout: "pipe", stderr: "pipe" })
+    // Bounded so a hung helper CLI can never hang the agent command.
+    const p = Bun.spawnSync(args, { stdout: "pipe", stderr: "pipe", timeout: timeoutMs })
     return p.stdout.toString()
   } catch {
     return ""
@@ -52,7 +53,7 @@ type ServerInfo = { base: string; header: string; token: string }
 
 async function serverInfo(): Promise<ServerInfo> {
   // Wake the (lazy) page server, then fetch the owner credentials in-process.
-  runCli(["ob-plugin", "page", PLUGIN])
+  runCli(["ob-plugin", "page", PLUGIN], 30_000)
   let info: ServerInfo | null = null
   let woke = false
   for (let attempt = 0; attempt < 12; attempt++) {
@@ -68,7 +69,7 @@ async function serverInfo(): Promise<ServerInfo> {
     }
     // No port yet (cold desktop, fresh enable): start the lazy server once.
     if (!woke && attempt >= 1) {
-      runCli(["ob-plugin", "restart", PLUGIN])
+      runCli(["ob-plugin", "restart", PLUGIN], 30_000)
       woke = true
     }
     await new Promise((r) => setTimeout(r, 1000))
@@ -159,11 +160,11 @@ switch (verb) {
     out({ ok: true, projets })
   }
   case "projet-import": {
-    const data = await api<{ created: number; total: number }>(info, "/api/projects/import", {
+    const data = await api<{ created: number; skipped?: number; ignoredPersonal?: number; total: number }>(info, "/api/projects/import", {
       method: "POST",
       body: "{}",
     })
-    out({ ok: true, created: data.created, total: data.total })
+    out({ ok: true, created: data.created, total: data.total, skipped: data.skipped ?? 0, ignoredPersonal: data.ignoredPersonal ?? 0 })
   }
   case "projet-add": {
     if (!flags.nom) fail("--nom est requis — voyez --help")
@@ -212,7 +213,13 @@ switch (verb) {
   }
   case "add": {
     let content = flags.contenu
-    if (content === undefined && flags.fichier !== undefined) content = await Bun.file(flags.fichier).text()
+    if (content === undefined && flags.fichier !== undefined) {
+      try {
+        content = await Bun.file(flags.fichier).text()
+      } catch {
+        fail(`fichier illisible ou introuvable : ${flags.fichier}`)
+      }
+    }
     if (content === "-" ) content = await new Response(Bun.stdin.stream()).text()
     if (!flags.titre && !content) fail("--titre et/ou --contenu requis — voyez --help")
     const created = await api<{ id: string }>(info, "/api/notes", {

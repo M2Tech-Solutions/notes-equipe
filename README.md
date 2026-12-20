@@ -2,7 +2,7 @@
 
 One shared workspace for your open-bot team: **notes and TODO lists organized per project**, linked to the open-bot folders they belong to.
 
-- **Projects** — one card per team project, optionally linked to its open-bot folder path, with note and open-task counts.
+- **Projects** — one card per team project, optionally linked to its open-bot folder path, with note and open-task counts. **Shared** open-bot dashboard projects import automatically; personal projects stay on the desktop that owns them, and a project you delete stays deleted.
 - **Notes** — general team notes, per-project notes, and notes attached to a conversation thread; search, pins, full editing.
 - **Tasks** — a per-project TODO board (To do / Doing / Done) with optional assignee and due date.
 - **« Note du fil »** — a chat button (with a badge) that keeps a note on the current conversation.

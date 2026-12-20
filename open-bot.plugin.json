@@ -2,8 +2,8 @@
   "$schema": "/home/agent/.config/opencode/skills/plugin/open-bot.plugin.schema.json",
   "id": "notes-equipe",
   "name": "Notes d'équipe",
-  "version": "0.2.0",
-  "description": "Team workspace in one app: shared notes (general, per project, per thread) and per-project TODO lists with status, assignee and due date, linked to open-bot folders — dashboard tab, thread chat button, and agent CLIs.",
+  "version": "0.3.0",
+  "description": "Team workspace in one app: shared notes (general, per project, per thread) and per-project TODO lists with status, assignee and due date, linked to open-bot folders (shared dashboard projects import automatically, personal ones stay local) — dashboard tab, thread chat button, and agent CLIs.",
   "author": "M2Tech-Solutions",
   "repo": "M2Tech-Solutions/notes-equipe",
   "category": "utilities",
@@ -29,7 +29,7 @@
       "name": "notes-equipe",
       "description": "Load for the team shared workspace: reading or adding shared notes, per-project notes, thread notes, or team TODO tasks (ob-plugin-notes-equipe-notes / ob-plugin-notes-equipe-todos). Triggers: notes d'équipe, note de projet, note du fil, todo d'équipe, tâches du projet.",
       "group": "Équipe",
-      "body": "# notes-equipe — team notes and TODOs\n\nShared team workspace stored in the plugin's synced database (every teammate sees the same data). Two CLIs, both print exactly one JSON line (`{ok:true,...}` or `{error}`) and support `--help`.\n\n## When to use\n\n- \"les notes du projet X\", \"ajoute une note au projet Y\", \"note pour ce fil\" → notes CLI.\n- \"les tâches du projet\", \"ajoute un todo\", \"la tâche est faite\" → todos CLI.\n- General (whole-team) notes use no project. Thread notes use `--fil <id>` (the current `ctx.thread.id`; `--thread` is accepted as an alias).\n\n## Notes CLI — ob-plugin-notes-equipe-notes\n\n    projets                          # projects with note/task counts\n    projet-add --nom \"Site web\" --dossier /home/agent/workspace/site-web\n    projet-rename <id> --nom ... --dossier ...\n    projet-archive <id> on|off       # hide from lists without deleting\n    projet-delete <id> [--force]     # refuses while it still has content unless --force\n    list [--projet <id>] [--fil <id>] [--general] [--q texte] [--epinglees]\n    add --titre \"...\" --contenu \"...\" [--projet <id>] [--fil <id>]\n    edit <id> [--titre ...] [--contenu ...] [--projet <id|\"\" pour retirer du projet]\n    pin <id> on|off\n    delete <id>\n\nList the team's dashboard projects without typing anything: run `projet-import`\n(imports open-bot projects, matching by folder/name, never duplicated), then `projets`.\nFind a project by its open-bot folder: run `projets` and match `dossier`.\nUnknown ids: run `projets` or `list` first. Content is free text (plain).\n\n## Todos CLI — ob-plugin-notes-equipe-todos\n\n    list [--projet <id>] [--statut todo|doing|done]\n    add --titre \"...\" [--projet <id>] [--responsable \"Alex\"] [--echeance 2026-01-31]\n    set <id> [--statut todo|doing|done] [--titre ...] [--responsable ...] [--echeance YYYY-MM-DD|none] [--projet <id>]\n    delete <id>\n\n## Rules\n\n- Read author name from plugin settings when relevant: `ob-plugin settings notes-equipe` (key `author_name`); never invent one silently.\n- `--fichier` reads a local file into the shared team database — only for files the user asked to import.\n- Never edit or delete a note/task you did not create without the user asking.\n- First run may take a few seconds (the page server wakes up). Retry a transient `server starting` error once after 3 s.\n"
+      "body": "# notes-equipe — team notes and TODOs\n\nShared team workspace stored in the plugin's synced database (every teammate sees the same data). Two CLIs, both print exactly one JSON line (`{ok:true,...}` or `{error}`) and support `--help`.\n\n## When to use\n\n- \"les notes du projet X\", \"ajoute une note au projet Y\", \"note pour ce fil\" → notes CLI.\n- \"les tâches du projet\", \"ajoute un todo\", \"la tâche est faite\" → todos CLI.\n- General (whole-team) notes use no project. Thread notes use `--fil <id>` (the current `ctx.thread.id`; `--thread` is accepted as an alias).\n\n## Notes CLI — ob-plugin-notes-equipe-notes\n\n    projets                          # projects with note/task counts\n    projet-add --nom \"Site web\" --dossier /home/agent/workspace/site-web\n    projet-rename <id> --nom ... --dossier ...\n    projet-archive <id> on|off       # hide from lists without deleting\n    projet-delete <id> [--force]     # refuses while it still has content unless --force\n    list [--projet <id>] [--fil <id>] [--general] [--q texte] [--epinglees]\n    add --titre \"...\" --contenu \"...\" [--projet <id>] [--fil <id>]\n    edit <id> [--titre ...] [--contenu ...] [--projet <id|\"\" pour retirer du projet]\n    pin <id> on|off\n    delete <id>\n\nShared (team) open-bot dashboard projects import themselves (matched by\nfolder/name, never duplicated): just run `projets`. Personal dashboard\nprojects never import — they stay on the desktop that owns them.\n`projet-import` forces an immediate re-sync. A deleted project is never\nre-imported; recreate it or relink it (`projet-rename --dossier ...`) to\nbring it back.\nFind a project by its open-bot folder: run `projets` and match `dossier`.\nUnknown ids: run `projets` or `list` first. Content is free text (plain).\n\n## Todos CLI — ob-plugin-notes-equipe-todos\n\n    list [--projet <id>] [--statut todo|doing|done]\n    add --titre \"...\" [--projet <id>] [--responsable \"Alex\"] [--echeance 2026-01-31]\n    set <id> [--statut todo|doing|done] [--titre ...] [--responsable ...] [--echeance YYYY-MM-DD|none] [--projet <id>]\n    delete <id>\n\n## Rules\n\n- Read author name from plugin settings when relevant: `ob-plugin settings notes-equipe` (key `author_name`); never invent one silently.\n- `--fichier` reads a local file into the shared team database — only for files the user asked to import.\n- Never edit or delete a note/task you did not create without the user asking.\n- First run may take a few seconds (the page server wakes up). Retry a transient `server starting` error once after 3 s.\n"
     }
   ],
   "files": [
@@ -270,6 +270,22 @@
               "columns": [
                 "status"
               ]
+            }
+          ]
+        },
+        {
+          "name": "dismissed",
+          "columns": [
+            {
+              "name": "key",
+              "type": "text",
+              "primaryKey": true
+            },
+            {
+              "name": "created_at",
+              "type": "integer",
+              "notNull": true,
+              "default": 0
             }
           ]
         }

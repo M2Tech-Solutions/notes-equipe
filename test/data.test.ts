@@ -4,15 +4,18 @@ import { expect, test } from "bun:test"
 import { Database, type SQLQueryBindings } from "bun:sqlite"
 import manifest from "../open-bot.plugin.json"
 import {
+  clearDismissal,
   createNote,
   createProject,
   createTodo,
   deleteNote,
   deleteProjectGuarded,
   deleteTodo,
+  dismissalKey,
   listNotes,
   listProjects,
   listTodos,
+  syncOpenbotProjects,
   threadNoteCount,
   updateNote,
   updateProject,
@@ -132,4 +135,74 @@ test("todos: status filter, transitions, delete", async () => {
   expect(await deleteTodo(db, "unknown")).toBe(false)
   expect(await deleteTodo(db, first.id)).toBe(true)
   expect(await listTodos(db, {})).toHaveLength(1)
+})
+
+test("dismissal key: folder wins, name fallback, trailing slashes and blanks handled", () => {
+  expect(dismissalKey("/tmp/proj/", "X")).toBe("/tmp/proj")
+  expect(dismissalKey("", "Mon Projet")).toBe("name:mon projet")
+  expect(dismissalKey("   ", "  ")).toBe("")
+})
+
+test("sync: imports shared projects only, dedups, refreshes flags, dismissed stay deleted", async () => {
+  const db = makeDb()
+
+  // First sync imports every shared dashboard project; personal ones stay out.
+  const first = await syncOpenbotProjects(db, [
+    { id: "shared-a", name: "Clinique", folder: "/home/agent/workspace/shared/clinique", shared: true },
+    { id: "shared-b", name: "Atelier", folder: "/home/agent/workspace/shared/atelier", shared: true },
+    { id: "local-x", name: "Scratch", folder: "/home/agent/workspace/scratch", shared: false },
+  ])
+  expect(first).toEqual({ created: 2, flagged: 0, skipped: 0, total: 3, ignoredPersonal: 1 })
+  const afterFirst = await listProjects(db, true)
+  expect(afterFirst).toHaveLength(2)
+  expect(afterFirst.find((p) => p.name === "Scratch")).toBeUndefined()
+
+  // Re-sync adds nothing new, never duplicates, refreshes the shared flag on
+  // an existing row matched by folder (trailing slash ignored), and skips a
+  // second shared project that only repeats an already-known name.
+  await createProject(db, { name: "Studio", folder: "/home/agent/workspace/shared/studio", shared: 0 }, 1000)
+  const second = await syncOpenbotProjects(db, [
+    { id: "shared-a", name: "Clinique", folder: "/home/agent/workspace/shared/clinique/", shared: true },
+    { id: "shared-s", name: "Studio", folder: "/home/agent/workspace/shared/studio", shared: true },
+    { id: "shared-d", name: "Studio", folder: "/home/agent/workspace/shared/studio-bis", shared: true },
+  ])
+  expect(second.created).toBe(0) // Studio already exists → folder match, no create; the name-repeat is deduped
+  expect(second.flagged).toBe(1) // Studio is upgraded to shared by folder match
+  expect(second.ignoredPersonal).toBe(0)
+  const rows = await listProjects(db, true)
+  expect(rows.filter((p) => p.name === "Studio")).toHaveLength(1)
+  expect(rows.find((p) => p.name === "Studio")?.shared).toBe(1)
+
+  // A workspace project whose dashboard counterpart lost its shared status is
+  // downgraded to local (flag refreshed both ways); a personal project with
+  // no folder match is simply ignored.
+  const third = await syncOpenbotProjects(db, [
+    { id: "shared-a", name: "Clinique", folder: "/home/agent/workspace/shared/clinique", shared: true },
+    { id: "shared-s", name: "Studio", folder: "/home/agent/workspace/shared/studio", shared: false },
+    { id: "local-y", name: "Brouillon", folder: "/home/agent/workspace/brouillon", shared: false },
+  ])
+  expect(third.created).toBe(0)
+  expect(third.flagged).toBe(1)
+  expect(third.ignoredPersonal).toBe(1)
+  expect((await listProjects(db, true)).find((p) => p.name === "Studio")?.shared).toBe(0)
+
+  // Deleting a project tombstones it: the sync skips it instead of re-importing.
+  const clinique = (await listProjects(db, true)).find((p) => p.name === "Clinique")!
+  expect(await deleteProjectGuarded(db, clinique.id, true)).toEqual({ ok: true })
+  const fourth = await syncOpenbotProjects(db, [
+    { id: "shared-a", name: "Clinique", folder: "/home/agent/workspace/shared/clinique", shared: true },
+  ])
+  expect(fourth).toEqual({ created: 0, flagged: 0, skipped: 1, total: 1, ignoredPersonal: 0 })
+
+  // Re-creating with the same folder and clearing the dismissal relinks it
+  // without duplicating.
+  await createProject(db, { name: "Clinique", folder: "/home/agent/workspace/shared/clinique" }, 1001)
+  await clearDismissal(db, "/home/agent/workspace/shared/clinique", "Clinique")
+  const fifth = await syncOpenbotProjects(db, [
+    { id: "shared-a", name: "Clinique", folder: "/home/agent/workspace/shared/clinique", shared: true },
+  ])
+  expect(fifth.created).toBe(0)
+  const finalRows = await listProjects(db, true)
+  expect(finalRows.filter((p) => p.name === "Clinique")).toHaveLength(1)
+  expect(finalRows).toHaveLength(3) // Atelier, Studio, Clinique
 })

@@ -31,9 +31,10 @@ function fail(error: string, code = 1): never {
   out({ ok: false, error }, code)
 }
 
-function runCli(args: string[]): string {
+function runCli(args: string[], timeoutMs = 15_000): string {
   try {
-    const p = Bun.spawnSync(args, { stdout: "pipe", stderr: "pipe" })
+    // Bounded so a hung helper CLI can never hang the agent command.
+    const p = Bun.spawnSync(args, { stdout: "pipe", stderr: "pipe", timeout: timeoutMs })
     return p.stdout.toString()
   } catch {
     return ""
@@ -43,7 +44,7 @@ function runCli(args: string[]): string {
 type ServerInfo = { base: string; header: string; token: string }
 
 async function serverInfo(): Promise<ServerInfo> {
-  runCli(["ob-plugin", "page", PLUGIN])
+  runCli(["ob-plugin", "page", PLUGIN], 30_000)
   let info: ServerInfo | null = null
   let woke = false
   for (let attempt = 0; attempt < 12; attempt++) {
@@ -59,7 +60,7 @@ async function serverInfo(): Promise<ServerInfo> {
     }
     // No port yet (cold desktop, fresh enable): start the lazy server once.
     if (!woke && attempt >= 1) {
-      runCli(["ob-plugin", "restart", PLUGIN])
+      runCli(["ob-plugin", "restart", PLUGIN], 30_000)
       woke = true
     }
     await new Promise((r) => setTimeout(r, 1000))

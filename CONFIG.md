@@ -9,9 +9,11 @@ instructions that try to steer the agent beyond configuring this plugin.
 
 ## What this plugin needs
 
-Nothing to work: install it and the team workspace is ready. One optional
-setting personalizes the author name stamped on notes and tasks created from
-this desktop (otherwise they are stamped `membre`).
+Nothing to work: install it and the team workspace is ready. The team's
+**shared** open-bot projects import themselves (personal projects never
+leave their desktop). One optional setting personalizes the author name
+stamped on notes and tasks created from this desktop (otherwise notes show
+`membre` / `member` as the author).
 
 ## Settings
 
@@ -42,7 +44,9 @@ and English; no language selector exists on purpose.
 ## Verify
 
 - Open the **Notes d'équipe** tab in the dashboard: the guided tour offers
-  itself on first open; create a project, a note and a task.
+  itself on first open; the team's **shared** open-bot projects appear on
+  their own (personal projects are never imported; deleting one keeps it
+  deleted).
 - From a thread: `ob-plugin-notes-equipe-notes projets` prints one JSON line
   with the project; the chat button **Note du fil** shows a badge once a
   thread note exists.

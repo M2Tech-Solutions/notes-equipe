@@ -58,12 +58,16 @@ const DICT = {
     taches: "Tâches",
     nouveauProjet: "Nouveau projet",
     projetsOpenbot: "Projets open-bot",
-    importer: "Importer les projets open-bot",
+    importer: "Importer les projets partagés",
     lienOpenbot: "Lier à un projet open-bot (remplit le nom et le dossier)",
     partage: "partagé",
     partages: "Partagés",
     locaux: "Locaux",
     importFait: "importé(s)",
+    importSkip: "déjà supprimé(s)",
+    importIgnore: "personnel(s) ignoré(s)",
+    importErreur: "Import impossible — réessayez",
+    membre: "membre",
     nomProjet: "Nom du projet",
     dossier: "Dossier open-bot (optionnel)",
     dossierHint: "ex. /home/agent/workspace/mon-projet",
@@ -122,12 +126,16 @@ const DICT = {
     taches: "Tasks",
     nouveauProjet: "New project",
     projetsOpenbot: "open-bot projects",
-    importer: "Import open-bot projects",
+    importer: "Import shared open-bot projects",
     lienOpenbot: "Link an open-bot project (fills name and folder)",
     partage: "shared",
     partages: "Shared",
     locaux: "Local",
     importFait: "imported",
+    importSkip: "already deleted",
+    importIgnore: "personal skipped",
+    importErreur: "Import failed — try again",
+    membre: "member",
     nomProjet: "Project name",
     dossier: "open-bot folder (optional)",
     dossierHint: "e.g. /home/agent/workspace/my-project",
@@ -451,7 +459,7 @@ function noteEditor(existing: NoteRow | null, presetProject: string, presetThrea
   const title = el("input", { class: "input", type: "text", value: existing?.title ?? "", placeholder: t("titre"), ariaLabel: t("titre") })
   const body = el("textarea", { class: "input area", placeholder: t("contenu"), ariaLabel: t("contenu") })
   body.value = existing?.body ?? ""
-  const projectSelect = projectSelectEl(existing?.project_id ?? presetProject, true)
+  const projectSelect = projectSelectEl(existing?.project_id ?? presetProject, true, existing?.project_id ?? "")
   const err = el("p", { class: "field-error" })
   const save = el("button", { class: "btn primary", type: "submit" }, t("enregistrer"))
   const cancel = el(
@@ -488,7 +496,7 @@ function noteCard(note: NoteRow, onDone: () => void): HTMLElement {
   const meta = el(
     "p",
     { class: "meta" },
-    note.author || "—",
+    note.author || t("membre"),
     " · ",
     fmtDate(note.updated_at),
     note.project_id && projectName(note.project_id) ? el("span", { class: "chip" }, projectName(note.project_id)) : null,
@@ -538,10 +546,12 @@ function noteCard(note: NoteRow, onDone: () => void): HTMLElement {
 }
 
 // ── Projects ───────────────────────────────────────────────────────────────
-function projectSelectEl(selected: string, withGeneral: boolean): HTMLElement {
+function projectSelectEl(selected: string, withGeneral: boolean, includeArchivedId = ""): HTMLElement {
   const select = el("select", { class: "input", ariaLabel: t("parProjet") })
   if (withGeneral) select.append(el("option", { value: "" }, t("generales")))
-  for (const p of projects.filter((p) => !p.archived)) {
+  // includeArchivedId keeps a hidden (archived) project selectable so editing
+  // its notes never silently detaches them to general.
+  for (const p of projects.filter((p) => !p.archived || p.id === includeArchivedId)) {
     const opt = el("option", { value: p.id }, p.name)
     if (p.id === selected) opt.selected = true
     select.append(opt)
@@ -688,7 +698,7 @@ function projectCard(p: ProjectRow, onDone: () => void): HTMLElement {
   return card
 }
 
-async function viewProjets() {
+async function viewProjets(flash = "") {
   const token = ++requestSeq
   // A re-render (route, filter chip, onDone) discards any open editor state.
   editorOpen = false
@@ -707,13 +717,16 @@ async function viewProjets() {
       const btn = importBtn as HTMLButtonElement | null
       if (!btn) return
       btn.disabled = true
-      api<{ created: number }>("/projects/import", { method: "POST", body: "{}" })
+      api<{ created: number; skipped: number; ignoredPersonal: number }>("/projects/import", { method: "POST", body: "{}" })
         .then((r) => {
-          lastImport.textContent = `${r.created} ${t("importFait")}`
-          void viewProjets()
+          // The view is rebuilt after importing, so the counts ride the fresh render.
+          const parts = [`${r.created} ${t("importFait")}`]
+          if (r.skipped) parts.push(`${r.skipped} ${t("importSkip")}`)
+          if (r.ignoredPersonal) parts.push(`${r.ignoredPersonal} ${t("importIgnore")}`)
+          void viewProjets(parts.join(" · "))
         })
         .catch(() => {
-          if (btn) btn.disabled = false
+          void viewProjets(t("importErreur"))
         })
     }
     const importBtn: HTMLElement | null = external.length
@@ -724,6 +737,7 @@ async function viewProjets() {
         )
       : null
     const lastImport = el("span", { class: "muted small" })
+    if (flash) lastImport.textContent = flash
     const newBtn = el(
       "button",
       {
@@ -1019,7 +1033,7 @@ async function viewNotes() {
           })
         : null,
     )
-    const projSel = projectSelectEl(notesFilter.projectId, true)
+    const projSel = projectSelectEl(notesFilter.projectId, true, notesFilter.projectId)
     projSel.addEventListener("change", () => {
       notesFilter.scope = "project"
       notesFilter.projectId = (projSel as HTMLSelectElement).value
@@ -1148,7 +1162,7 @@ async function boot() {
   try {
     const me = await api<{ author: string }>("/me")
     author = me.author
-    meEl.textContent = `${t("vous")} ${author}`
+    meEl.textContent = `${t("vous")} ${author || t("membre")}`
   } catch {
     meEl.textContent = ""
   }

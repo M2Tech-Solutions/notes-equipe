@@ -377,7 +377,8 @@ export async function updateProject(db: Db, id: string, patch: ProjectPatch): Pr
 }
 
 export type DeleteGuard = { ok: true } | { ok: false; notes: number; todos: number }
-export async function deleteProjectGuarded(db: Db, id: string, force: boolean): Promise<DeleteGuard> {
+export async function deleteProjectGuarded(db: Db, id: string, force: boolean, now = Date.now()): Promise<DeleteGuard> {
+  const row = await db.get<{ name?: unknown; folder?: unknown }>("SELECT name, folder FROM projects WHERE id = ?", [id])
   const counts = await db.get<{ notes: number; todos: number }>(
     "SELECT (SELECT COUNT(*) FROM notes WHERE project_id = ?) AS notes, (SELECT COUNT(*) FROM todos WHERE project_id = ?) AS todos",
     [id, id],
@@ -385,11 +386,16 @@ export async function deleteProjectGuarded(db: Db, id: string, force: boolean): 
   const notes = Number(counts?.notes ?? 0)
   const todos = Number(counts?.todos ?? 0)
   if (!force && (notes > 0 || todos > 0)) return { ok: false, notes, todos }
-  await db.tx([
+  const stmts: { sql: string; params?: readonly (string | number | null)[] }[] = [
     { sql: "DELETE FROM notes WHERE project_id = ?", params: [id] },
     { sql: "DELETE FROM todos WHERE project_id = ?", params: [id] },
     { sql: "DELETE FROM projects WHERE id = ?", params: [id] },
-  ])
+  ]
+  // Deleted projects stay deleted: tombstone the folder/name so the
+  // automatic sync never re-imports them.
+  const key = dismissalKey(String(row?.folder ?? ""), String(row?.name ?? ""))
+  if (key) stmts.push({ sql: "INSERT OR REPLACE INTO dismissed (key, created_at) VALUES (?, ?)", params: [key, now] })
+  await db.tx(stmts)
   return { ok: true }
 }
 
@@ -407,10 +413,10 @@ export type ExternalProject = { id: string; name: string; folder: string; shared
 export function parseOpenbotProjects(text: string): ExternalProject[] {
   const rows: ExternalProject[] = []
   for (const line of text.split("\n")) {
-    const m = /^-\s+(.+?)\s+\[([^\]]+)\]\s+(\S+)\s*$/.exec(line.trim())
+    const m = /^-\s+(.+?)\s+\[([^\]]+)\]\s+(.+)$/.exec(line.trim())
     if (!m) continue
     const id = m[2]!
-    rows.push({ id, name: m[1]!, folder: m[3]!, shared: id.startsWith("shared-") })
+    rows.push({ id, name: m[1]!, folder: m[3]!.trim(), shared: id.startsWith("shared-") })
   }
   rows.sort((a, b) => Number(b.shared) - Number(a.shared) || a.name.localeCompare(b.name))
   return rows
@@ -420,20 +426,152 @@ export function parseOpenbotProjects(text: string): ExternalProject[] {
 let openbotProjectsCache: { at: number; rows: ExternalProject[] } | null = null
 const OPENBOT_CACHE_MS = 30_000
 
-function listOpenbotProjects(): ExternalProject[] {
+// Async on purpose: a slow ob-project call must never block concurrent
+// routes or the WebSocket while views render.
+async function listOpenbotProjects(): Promise<ExternalProject[]> {
   if (openbotProjectsCache && Date.now() - openbotProjectsCache.at < OPENBOT_CACHE_MS) {
     return openbotProjectsCache.rows
   }
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    const proc = Bun.spawnSync(["ob-project", "list"], { stdout: "pipe", stderr: "pipe", timeout: 5000 })
-    const rows = parseOpenbotProjects(proc.stdout.toString())
+    const proc = Bun.spawn(["ob-project", "list"], { stdout: "pipe", stderr: "pipe" })
+    const timeout = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), 5000)
+    })
+    const outcome = await Promise.race([proc.exited.then(() => "exit" as const), timeout])
+    if (timer) clearTimeout(timer)
+    if (outcome === "timeout") {
+      proc.kill()
+      return openbotProjectsCache?.rows ?? []
+    }
+    const raw = await new Response(proc.stdout).text()
+    const rows = parseOpenbotProjects(raw)
+    if (raw.trim() && !rows.length) {
+      // A format change would otherwise silently empty the picker and the sync.
+      console.error("notes-equipe: ob-project list output did not parse — is the format different?")
+    }
     openbotProjectsCache = { at: Date.now(), rows }
     return rows
   } catch {
+    if (timer) clearTimeout(timer)
     // ob-project unavailable on this desktop: the picker stays empty and the
     // project form remains fully manual.
-    return []
+    return openbotProjectsCache?.rows ?? []
   }
+}
+
+// Injectable dashboard fetcher so selfTest and tests stay hermetic (no subprocess).
+export type ExternalFetcher = () => Promise<ExternalProject[]> | ExternalProject[]
+let fetchExternal: ExternalFetcher = listOpenbotProjects
+export function setExternalFetcher(fetch: ExternalFetcher | null): void {
+  fetchExternal = fetch ?? listOpenbotProjects
+}
+
+// ── Dismissals (deleted dashboard projects stay deleted) ───────────────────
+// Key is the normalized folder path when the project has one, else a
+// `name:`-prefixed lowercase name.
+export function dismissalKey(folder: string, name: string): string {
+  const f = folder.replace(/\/+$/, "").trim()
+  if (f) return f
+  const n = name.trim().toLowerCase()
+  return n ? `name:${n}` : ""
+}
+
+export async function dismissedKeys(db: Db): Promise<Set<string>> {
+  const rows = await db.all<{ key: string }>("SELECT key FROM dismissed")
+  return new Set(rows.map((r) => String(r.key)))
+}
+
+export async function recordDismissal(db: Db, folder: string, name: string, now = Date.now()): Promise<void> {
+  const key = dismissalKey(folder, name)
+  if (!key) return
+  await db.run("INSERT OR REPLACE INTO dismissed (key, created_at) VALUES (?, ?)", [key, now])
+}
+
+export async function clearDismissal(db: Db, folder: string, name: string): Promise<void> {
+  const key = dismissalKey(folder, name)
+  if (!key) return
+  await db.run("DELETE FROM dismissed WHERE key = ?", [key])
+}
+
+// ── Sync (manual import + automatic import share this logic) ───────────────
+export type SyncResult = { created: number; flagged: number; skipped: number; total: number; ignoredPersonal: number }
+export async function syncOpenbotProjects(db: Db, external: ExternalProject[]): Promise<SyncResult> {
+  const dismissed = await dismissedKeys(db)
+  const existing = await listProjects(db, true)
+  const knownFolders = new Set(existing.map((p) => p.folder.replace(/\/+$/, "")))
+  const knownNames = new Set(existing.map((p) => p.name.toLowerCase()))
+  let created = 0
+  let flagged = 0
+  let skipped = 0
+  let ignoredPersonal = 0
+  for (const ext of external) {
+    const folder = ext.folder.replace(/\/+$/, "")
+    const match = existing.find((p) => p.folder.replace(/\/+$/, "") === folder)
+    if (!ext.shared) {
+      // Decision 7: personal dashboard projects never enter the synced
+      // workspace — they stay on the desktop that owns them. If a project
+      // already in the workspace lost its shared status, reflect that.
+      if (match && match.shared) {
+        await db.run("UPDATE projects SET shared = 0 WHERE id = ?", [match.id])
+        flagged++
+      } else {
+        ignoredPersonal++
+      }
+      continue
+    }
+    if (dismissed.has(folder) || dismissed.has(`name:${ext.name.toLowerCase()}`)) {
+      skipped++
+      continue
+    }
+    if (match) {
+      // Already imported: just refresh the shared flag for team projects.
+      if (!match.shared) {
+        await db.run("UPDATE projects SET shared = 1 WHERE id = ?", [match.id])
+        flagged++
+      }
+      continue
+    }
+    if (knownNames.has(ext.name.toLowerCase())) continue
+    // Clamp to the same caps manual creation enforces (defense in depth —
+    // ob-project output is external data).
+    await createProject(db, {
+      name: ext.name.slice(0, 120),
+      folder: ext.folder.slice(0, 400),
+      shared: ext.shared ? 1 : 0,
+    })
+    knownFolders.add(folder)
+    knownNames.add(ext.name.toLowerCase())
+    created++
+  }
+  return { created, flagged, skipped, total: external.length, ignoredPersonal }
+}
+
+// Automatic import: every project listing first brings the dashboard projects
+// in (at most once per TTL, one sync at a time). Failures (ob-project missing,
+// sandboxed self-test, transient db errors) never break the listing.
+const SYNC_TTL_MS = 30_000
+let lastSyncAt = 0
+let syncInFlight: Promise<void> | null = null
+export function resetSyncThrottle(): void {
+  lastSyncAt = 0
+}
+
+async function maybeSyncProjects(db: Db): Promise<void> {
+  if (Date.now() - lastSyncAt < SYNC_TTL_MS) return
+  if (syncInFlight) return syncInFlight
+  lastSyncAt = Date.now()
+  syncInFlight = (async () => {
+    try {
+      // The fetcher is async (bounded subprocess) — it must be awaited.
+      await syncOpenbotProjects(db, await fetchExternal())
+    } catch {
+      // Dashboard list unavailable: keep serving the stored projects.
+    } finally {
+      syncInFlight = null
+    }
+  })()
+  return syncInFlight
 }
 
 // ── Route plumbing ─────────────────────────────────────────────────────────
@@ -454,7 +592,8 @@ export function authorFromConfig(settings: unknown): string {
     settings && typeof settings === "object" && "author_name" in settings
       ? (settings as { author_name?: unknown }).author_name
       : undefined
-  return typeof name === "string" && name.trim() ? name.trim() : "membre"
+  // The raw value is stored; the localized "member" fallback happens in the UI.
+  return typeof name === "string" ? name.trim().slice(0, 120) : ""
 }
 
 // ── Server ─────────────────────────────────────────────────────────────────
@@ -473,6 +612,7 @@ export const app = definePluginServer({
 
     "GET /api/projects": async (ctx) =>
       guard(async () => {
+        await maybeSyncProjects(ctx.db)
         const includeArchived = ctx.url.searchParams.get("archived") === "1"
         return Response.json({ projects: await listProjects(ctx.db, includeArchived) })
       }),
@@ -481,6 +621,9 @@ export const app = definePluginServer({
       guard(async () => {
         const input = parseProjectCreate(await ctx.json<Record<string, unknown>>())
         const row = await createProject(ctx.db, input)
+        // An explicitly (re)created project is wanted again: un-dismiss it so
+        // the sync keeps it in sync from now on.
+        await clearDismissal(ctx.db, input.folder, input.name)
         ctx.hub.broadcast("data", { type: "changed", tables: ["projects"] })
         return Response.json({ id: row.id }, { status: 201 })
       }),
@@ -490,6 +633,12 @@ export const app = definePluginServer({
         const patch = parseProjectPatch(await ctx.json<Record<string, unknown>>())
         if (!(await updateProject(ctx.db, ctx.params.id!, patch)))
           throw new HttpError(404, "unknown project", "not_found")
+        if (patch.folder !== undefined || patch.name !== undefined) {
+          const row = await ctx.db.get<{ folder: string; name: string }>("SELECT folder, name FROM projects WHERE id = ?", [
+            ctx.params.id!,
+          ])
+          if (row) await clearDismissal(ctx.db, String(row.folder ?? ""), String(row.name ?? ""))
+        }
         ctx.hub.broadcast("data", { type: "changed", tables: ["projects"] })
         return Response.json({ ok: true })
       }),
@@ -506,34 +655,21 @@ export const app = definePluginServer({
       }),
 
     "GET /api/openbot-projects": async () =>
-      guard(async () => Response.json({ projects: listOpenbotProjects() })),
+      guard(async () => Response.json({ projects: await fetchExternal() })),
 
     "POST /api/projects/import": async (ctx) =>
       guard(async () => {
-        const external = listOpenbotProjects()
-        const existing = await listProjects(ctx.db, true)
-        const knownFolders = new Set(existing.map((p) => p.folder.replace(/\/+$/, "")))
-        const knownNames = new Set(existing.map((p) => p.name.toLowerCase()))
-        let created = 0
-        let flagged = 0
-        for (const ext of external) {
-          const folder = ext.folder.replace(/\/+$/, "")
-          const match = existing.find((p) => p.folder.replace(/\/+$/, "") === folder)
-          if (match) {
-            // Already imported: just refresh the shared flag for team projects.
-            if (ext.shared && !match.shared) {
-              await ctx.db.run("UPDATE projects SET shared = 1 WHERE id = ?", [match.id])
-              flagged++
-            }
-            continue
-          }
-          if (knownNames.has(ext.name.toLowerCase())) continue
-          await createProject(ctx.db, { name: ext.name, folder: ext.folder, shared: ext.shared ? 1 : 0 })
-          knownFolders.add(folder)
-          created++
-        }
+        const result = await syncOpenbotProjects(ctx.db, await fetchExternal())
+        lastSyncAt = Date.now()
         ctx.hub.broadcast("data", { type: "changed", tables: ["projects"] })
-        return Response.json({ ok: true, created, flagged, total: external.length })
+        return Response.json({
+          ok: true,
+          created: result.created,
+          flagged: result.flagged,
+          skipped: result.skipped,
+          total: result.total,
+          ignoredPersonal: result.ignoredPersonal,
+        })
       }),
 
     "GET /api/notes": async (ctx) =>
@@ -651,11 +787,17 @@ export const app = definePluginServer({
   // Runs inside ob-sandbox during doctor / compat-test / framework sweeps.
   async selfTest(t) {
     const seenSql: string[] = []
+    const seenStmts: { sql: string; params: unknown[] }[] = []
+    let dismissedMock: { columns: string[]; rows: unknown[][] } = { columns: ["key"], rows: [] }
+    // Hermetic by design: the dashboard project fetcher is stubbed so no
+    // subprocess ever runs during self-test.
+    setExternalFetcher(() => [])
     t.mockDb((route, body) => {
       const doc = body as { sql?: string; stmts?: { sql: string; params?: unknown[] }[]; params?: unknown[] }
       const sql = String(doc.sql ?? doc.stmts?.[0]?.sql ?? "")
       seenSql.push(sql)
       const paramsText = JSON.stringify(doc.params ?? doc.stmts?.[0]?.params ?? [])
+      if (doc.stmts) for (const s of doc.stmts) seenStmts.push({ sql: String(s.sql), params: (s.params ?? []) as unknown[] })
       if (route === "query") {
         if (sql.includes("COUNT(*) AS n FROM notes")) return { columns: ["n"], rows: [[3]] }
         if (sql.includes("(SELECT COUNT(*) FROM notes WHERE project_id")) {
@@ -668,6 +810,10 @@ export const app = definePluginServer({
             columns: ["id", "name", "folder", "archived", "created_at", "noteCount", "openTodos"],
             rows: [["p1", "Site web", "/home/agent/workspace/site-web", 0, 1, 2, 1]],
           }
+        }
+        if (sql.includes("FROM dismissed")) return dismissedMock
+        if (sql.includes("SELECT name, folder FROM projects")) {
+          return { columns: ["name", "folder"], rows: [["Clinique", "/home/agent/workspace/shared/clinique"]] }
         }
         return { columns: ["id"], rows: [["n1"]] }
       }
@@ -726,6 +872,64 @@ export const app = definePluginServer({
       t.assertEqual(res.status, 200)
       const data = (await res.json()) as { projects: { id: string; noteCount: number }[] }
       t.assertEqual(data.projects[0]?.id, "p1")
+    })
+    await t.check("projects listing auto-imports dashboard projects", async () => {
+      // Async stub on purpose: the production fetcher is async, so the sync
+      // path must await it (a plain-array stub would hide a missing await).
+      setExternalFetcher(async () => [
+        { id: "ext-clinique", name: "Clinique", folder: "/home/agent/workspace/shared/clinique", shared: true },
+      ])
+      dismissedMock = { columns: ["key"], rows: [] }
+      resetSyncThrottle()
+      const before = seenSql.length
+      const res = await t.fetch("/api/projects", { auth: "owner" })
+      t.assertEqual(res.status, 200)
+      const fresh = seenSql.slice(before)
+      t.assert(fresh.some((s) => s.includes("SELECT key FROM dismissed")), "sync must consult dismissals first")
+      t.assert(fresh.some((s) => s.includes("INSERT INTO projects")), "sync must insert unknown dashboard projects")
+    })
+    await t.check("auto-sync skips dismissed dashboard projects", async () => {
+      dismissedMock = { columns: ["key"], rows: [["/home/agent/workspace/shared/clinique"]] }
+      resetSyncThrottle()
+      const before = seenSql.length
+      const res = await t.fetch("/api/projects", { auth: "owner" })
+      t.assertEqual(res.status, 200)
+      t.assert(
+        !seenSql.slice(before).some((s) => s.includes("INSERT INTO projects")),
+        "dismissed folders must never be re-imported",
+      )
+    })
+    await t.check("auto-sync ignores personal dashboard projects", async () => {
+      setExternalFetcher(async () => [
+        { id: "local-z", name: "Perso", folder: "/home/agent/workspace/perso", shared: false },
+      ])
+      dismissedMock = { columns: ["key"], rows: [] }
+      resetSyncThrottle()
+      const before = seenSql.length
+      const res = await t.fetch("/api/projects", { auth: "owner" })
+      t.assertEqual(res.status, 200)
+      t.assert(
+        !seenSql.slice(before).some((s) => s.includes("INSERT INTO projects")),
+        "personal projects must never auto-import",
+      )
+    })
+    await t.check("project delete records a dismissal", async () => {
+      seenStmts.length = 0
+      const res = await t.fetch("/api/projects/p-del", { auth: "owner", method: "DELETE" })
+      t.assertEqual(res.status, 200)
+      const recorded = JSON.stringify(seenStmts)
+      t.assert(recorded.includes("INSERT OR REPLACE INTO dismissed"), "delete must record the dismissal")
+      t.assert(recorded.includes("/home/agent/workspace/shared/clinique"), "dismissal key must be the project folder")
+    })
+    await t.check("project create clears a matching dismissal", async () => {
+      const before = seenSql.length
+      const res = await t.fetch("/api/projects", {
+        auth: "owner",
+        method: "POST",
+        body: JSON.stringify({ name: "Clinique", folder: "/home/agent/workspace/shared/clinique" }),
+      })
+      t.assertEqual(res.status, 201)
+      t.assert(seenSql.slice(before).some((s) => s.includes("DELETE FROM dismissed")), "recreate must clear the dismissal")
     })
     await t.check("thread badge counts notes", async () => {
       const res = await t.fetch("/api/action-badge?action=note-fil", { auth: "owner", thread })

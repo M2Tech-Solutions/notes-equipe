@@ -19,8 +19,9 @@ Decisions confirmed with the user:
 2. **Full tasks** — TODO items carry status (`todo` / `doing` / `done`), optional assignee and optional due date (YYYY-MM-DD).
 3. **Marketplace** — the plugin is built to be published publicly (clean source, bilingual UI, guided tour).
 4. **Storage** — all notes, projects and TODOs live in the plugin's declared `dashboard.database` (synced SQLite). Cross-desktop team sharing is provided by the open-bot control plane; an admin can additionally share this database through Team Packs with zero manifest changes.
-6. **Shared vs local (added mid-build)** — imported team projects carry a `shared` flag (refreshed on re-import by folder match); the Projects view groups them into two collapsible native `<details>` sections (« Partagés » / « Locaux »), and the CLI `projets` verb supports `--partagees` / `--locales` filters.
-5. **No manual path typing (added mid-build)** — the team's dashboard (open-bot) projects are listed and imported automatically: the project form offers a picker fed by `ob-project list`, one button/CLI verb imports them without duplicates (matched by folder/name), and folder paths are filled by selection, never typed.
+5. **Shared vs local (added mid-build)** — imported team projects carry a `shared` flag (refreshed on re-import by folder match, in both directions); the Projects view groups them into two collapsible native `<details>` sections (« Partagés » / « Locaux »), and the CLI `projets` verb supports `--partagees` / `--locales` filters.
+6. **No manual path typing (added mid-build)** — the team's dashboard (open-bot) projects are listed and can be imported without typing: the project form offers a picker fed by `ob-project list`, one button/CLI verb imports them without duplicates (matched by folder/name), and folder paths are filled by selection, never typed.
+7. **Automatic import, shared only (added 2026-12-20, user requests)** — the **team-shared** open-bot dashboard projects (`shared-*`) import themselves: every project listing first runs a throttled sync (at most once per 30 s; the `ob-project list` subprocess is async, cached, and capped at 5 s), so shared projects appear with no click. **Personal dashboard projects never auto-import and never leave their desktop** — they must not show up in teammates' dashboards; a workspace project whose dashboard counterpart lost its shared status is downgraded to local (flag refreshed in both directions). Deleting a project records a **dismissal** (folder path, or `name:` prefix when there is no folder) in a `dismissed` table, and neither the automatic sync nor a manual re-import ever re-imports a dismissed project; re-creating or re-linking a project with the same folder/name clears the dismissal. `projet-import` and the UI import button stay as manual force-resyncs and report skipped (dismissed) and ignored (personal) counts.
 
 Out of scope (v1, explicit non-goals):
 
@@ -38,7 +39,7 @@ Surfaces:
 - `dashboard.pages`: entry `server.ts` (files[] name), ui `server/index.html`. Lazy server (no `alwaysOn`: writes are rare and a cold start under 30 s is fine; tools wake it).
 - `dashboard.tabs[]`: one `kind: "app"` tab, id `notes-equipe`, icon `forum`.
 - `dashboard.actions[]`: one thread action `note-fil` (« Note du fil »), `badge: true`, width 0.45.
-- `dashboard.database`: 3 tables — `projects`, `notes`, `todos` (schema in manifest; indexes on foreign-ish columns and status).
+- `dashboard.database`: 4 tables — `projects`, `notes`, `todos`, `dismissed` (tombstones keeping deleted dashboard projects deleted; schema in manifest; indexes on foreign-ish columns and status).
 - `dashboard.tours[]`: one bilingual guided tour `decouverte`, `source: tour.json`, `trigger: "first-open"`.
 - `files[]`: server.ts, index.html, app.ts, styles.css, tour.json (exec false), tools/notes.ts, tools/todos.ts (exec true; install as `ob-plugin-notes-equipe-notes` / `ob-plugin-notes-equipe-todos`).
 - `skills[]`: one skill `notes-equipe` — lean procedure telling agents when and how to use the two CLIs.
@@ -61,10 +62,10 @@ Files (repo `~/plugins-create/notes-equipe/`):
 Routes (all default `auth: "owner"`; bare paths — the dashboard strips `/api/pages/<id>/`):
 
 - `GET /api/me` → `{ author }` (fresh `config.read()`).
-- `GET /api/openbot-projects` → the dashboard (open-bot) project list, parsed from a bounded `ob-project list` subprocess (fixed argv, output treated as data, graceful empty list when unavailable); shared team projects (`shared-*` ids) sort first.
-- `POST /api/projects/import` → imports every dashboard project not already linked (matched by folder path or exact name) into the synced database; returns `{created, total}`.
-- `GET /api/projects` → list with `noteCount` + `openTodos`; `?archived=1` includes archived.
-- `POST /api/projects` `{name, folder?}` → 201. `PATCH /api/projects/:id` `{name?, folder?, archived?}`. `DELETE /api/projects/:id` → 409 `not_empty` with counts unless `?force=1` (then tx-deletes children).
+- `GET /api/openbot-projects` → the dashboard (open-bot) project list, parsed from a bounded async `ob-project list` subprocess (fixed argv, output treated as data, graceful empty list when unavailable) through the same injectable fetcher as the sync; shared team projects (`shared-*` ids) sort first.
+- `GET /api/projects` → throttled auto-sync of dashboard projects first, then the list with `noteCount` + `openTodos`; `?archived=1` includes archived.
+- `POST /api/projects` `{name, folder?}` → 201 and clears a matching dismissal. `PATCH /api/projects/:id` `{name?, folder?, archived?}` (folder/name changes clear a matching dismissal). `DELETE /api/projects/:id` → 409 `not_empty` with counts unless `?force=1` (then tx-deletes children and records the dismissal in the same transaction).
+- `POST /api/projects/import` → manual force re-sync through the same sync function (imports shared projects only, respects dismissals, refreshes the `shared` flag both ways, never duplicates); returns `{created, flagged, skipped, total, ignoredPersonal}`.
 - `GET /api/notes` `?project=<id>&thread=<id>&scope=general|thread&q=<text>&pinned=1&limit=` → rows (pinned first, `updated_at` desc, default limit 100).
 - `POST /api/notes` `{title, body, projectId?, threadId?}` → 201 (validates project exists, at least title or body).
 - `PATCH /api/notes/:id` `{title?, body?, pinned?, projectId?}` → stamps `updated_at`, broadcasts.
@@ -105,7 +106,7 @@ Navigation map (hash routing only, relative paths only — never root-absolute):
 - `smoke.test.ts`: scaffold checks + `verifyPluginServer(app)`.
 - `test/helpers.test.ts`: pure validation helpers (note/task input validation, due-date pattern, scope filters).
 - `test/tour.test.ts`: tour.json contract — `id`, `version >= 1`, bilingual `{en, fr}` titles/descriptions on every step, `page: "app:notes-equipe"`, unique step ids, every `target` appears as a `data-ob-tour` attribute in `server/index.html` or `server/app.ts`; manifest declares the tour source + `trigger: "first-open"`; every `dashboard.database` table has a primary key (read from the manifest).
-- Hermetic route checks in `selfTest(t)` with `t.mockDb`: auth (401/403), notes list scoped by thread (asserting the thread filter reaches the query), POST validation errors (400), POST 201 insert, unknown note id → 404, project delete guarded (`409 not_empty`) then `?force=1` success, project counts, badge count.
+- Hermetic route checks in `selfTest(t)` with `t.mockDb`: auth (401/403), notes list scoped by thread (asserting the thread filter reaches the query), POST validation errors (400), POST 201 insert, unknown note id → 404, project delete guarded (`409 not_empty`) then `?force=1` success (and its dismissal insert), project counts, badge count, auto-sync on project listing (stubbed async dashboard fetcher — no subprocess: unknown shared projects inserted, dismissed folders skipped, personal projects never inserted, recreate clears the dismissal).
 - After council approval: `ob-plugin council check`, sandboxed `tsc --noEmit` + `bun test`, `ob-plugin compat-test`, `ob-plugin test`, `ob-plugin validate`, `ob-plugin doctor`, then `ob-plugin dev` under `ob-process` and the four live browser gates (clean landing + settle with zero request loops; full navigation + `controlUrl` negative auth checks; desktop/split-pane/mobile zero-overflow with inspected light/dark captures; tour DOM targets present).
 - Installed checks: `ob-plugin install --path`, then CLI round-trip (`ob-plugin-notes-equipe-notes projets/add/list`, todos add/set/list) against the live server with the owner token (never printed), plus badge and thread-scope verification.
 - Stress test cases: create project linked to a folder → add notes from CLI + UI concurrently → cycle tasks to done → thread note via chat action → delete guarded → uninstall/reinstall keeps DB while enabled, search finds CRLF/accents text.
